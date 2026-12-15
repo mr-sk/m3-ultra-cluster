@@ -3,16 +3,23 @@
 
     client -> http://127.0.0.1:8091/v1 -> this proxy -> upstream server
 
-Everything passes through unchanged, except with --rules (below). Each POST is
-also saved as it streams, so a turn that loops or gets killed still leaves its text:
+Everything passes through unchanged, except with --rules (below). What each POST
+leaves on disk, under <dir>/<date of the request>/, depends on --record:
 
-    <dir>/<HHMMSS>-<n>.request.json   the request body
-    <dir>/<HHMMSS>-<n>.stream.txt     reasoning, answer and tool-call text, as it arrives
-    <dir>/live.txt                    the current turn only (tail -f this)
+  meta (default)  one line per request in requests.jsonl: time, message count, a short
+                  hash per message (sessions can be chained; no text), whether tools were
+                  offered, rules added, edit paths filled, reply length in characters,
+                  finish reason. No prompt, code or reply text.
+  full            also the text, saved as it streams, so a turn that loops or gets killed
+                  still leaves it (for test runs and debugging):
+                    <HHMMSS>-<n>.request.json   the request body
+                    <HHMMSS>-<n>.stream.txt     reasoning, answer and tool-call text
+                    live.txt                    the current turn only (tail -f this)
+  off             nothing.
 
 usage: record_proxy.py --upstream http://HOST:8090 [--port 8091] [--dir ~/dsv4-proxy]
-                       [--rules FILE] [--fill-edit-path]
-Binds to 127.0.0.1 only. Recordings contain your prompts and code: keep them local.
+                       [--record meta|full|off] [--rules FILE] [--fill-edit-path]
+Binds to 127.0.0.1 only. Full recordings contain your prompts and code: keep them local.
 
 --fill-edit-path (off by default) fills a missing `path` in an `edit` tool call
 when the session history makes it unambiguous: exactly one file the session has
@@ -26,6 +33,7 @@ the working rules, so the model sees the same thing without anyone pasting them.
 The saved request is the one sent upstream, rules included.
 """
 import argparse
+import hashlib
 import http.client
 import itertools
 import json
@@ -183,8 +191,46 @@ def fill_edit_path(line, messages, tools):
     return b"data: " + json.dumps(data, ensure_ascii=False).encode() + ending, filled
 
 
-def make_handler(upstream, folder, rules=None, fill_path=False):
+def day_folder(base, t=None):
+    """<base>/<local date of t>, created if needed: a long-running proxy files each
+    request under the day it was made, not the day the proxy started."""
+    folder = os.path.join(base, time.strftime("%Y-%m-%d", time.localtime(t)))
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _msg_hash(msg):
+    return hashlib.sha256(json.dumps(msg, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def meta_record(body, added, filled, gen_chars, finish, disconnected):
+    """What --record meta keeps about one request: counts and hashes, no text."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = {}
+    msgs = data.get("messages") if isinstance(data, dict) else None
+    msgs = msgs if isinstance(msgs, list) else []
+    return {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "n_messages": len(msgs),
+            "msg_hashes": [_msg_hash(x) for x in msgs], "tools": bool(isinstance(data, dict) and data.get("tools")),
+            "rules_added": bool(added), "filled_paths": filled, "gen_chars": gen_chars,
+            "finish": finish, "client_disconnected": bool(disconnected)}
+
+
+def _finish(line):
+    if not line.startswith(b"data: {"):
+        return None
+    try:
+        return next((c["finish_reason"] for c in json.loads(line[6:]).get("choices") or []
+                     if c.get("finish_reason")), None)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def make_handler(upstream, base, rules=None, fill_path=False, record="meta"):
+    """`base` is the recordings directory; each request goes in its dated folder."""
     target = urlsplit(upstream)
+    base = os.path.expanduser(base)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -218,10 +264,13 @@ def make_handler(upstream, folder, rules=None, fill_path=False):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            stem = os.path.join(folder, f"{time.strftime('%H%M%S')}-{next(COUNTER):04d}")
+            n = next(COUNTER)
+            folder = day_folder(base) if record != "off" else None
+            stem = os.path.join(folder, f"{time.strftime('%H%M%S')}-{n:04d}") if folder else None
+            tag = os.path.basename(stem) if stem else f"{time.strftime('%H%M%S')}-{n:04d}"
             body, added = add_rules(body, rules)
             if added:
-                print(f"{os.path.basename(stem)}: added working rules", file=sys.stderr, flush=True)
+                print(f"{tag}: added working rules", file=sys.stderr, flush=True)
             history = tools = None
             if fill_path:
                 try:
@@ -229,37 +278,54 @@ def make_handler(upstream, folder, rules=None, fill_path=False):
                     history, tools = req.get("messages") or [], req.get("tools") or []
                 except (ValueError, AttributeError):
                     history = None
-            with open(stem + ".request.json", "wb") as f:
-                f.write(body)
+            if record == "full":
+                with open(stem + ".request.json", "wb") as f:
+                    f.write(body)
             try:
                 conn, resp = self._forward(body)
             except OSError as e:
                 return self.send_error(502, f"upstream: {e}")
             self._start_reply(resp)
-            client_ok = True
-            with open(stem + ".stream.txt", "w", buffering=1) as rec, \
-                    open(os.path.join(folder, "live.txt"), "w", buffering=1) as live:
+            client_ok, gen_chars, finish, n_filled = True, 0, None, 0
+            rec = live = None
+            if record == "full":
+                rec = open(stem + ".stream.txt", "w", buffering=1)
+                live = open(os.path.join(folder, "live.txt"), "w", buffering=1)
+            try:
                 while True:
                     line = resp.readline()
                     if not line:
                         break
                     if history is not None:
                         line, filled = fill_edit_path(line, history, tools)
+                        n_filled += len(filled)
                         for path in filled:
-                            print(f"{os.path.basename(stem)}: filled missing edit path {path}",
-                                  file=sys.stderr, flush=True)
+                            print(f"{tag}: filled missing edit path"
+                                  + (f" {path}" if record == "full" else ""), file=sys.stderr, flush=True)
                     text = extract(line)
+                    finish = _finish(line) or finish
                     if text:
-                        rec.write(text)
-                        live.write(text)
+                        gen_chars += len(text.replace(f"\n[finish: {finish}]\n", ""))  # model text only
+                        if rec:
+                            rec.write(text)
+                            live.write(text)
                     if client_ok:
                         try:
                             self.wfile.write(line)
                             self.wfile.flush()
                         except OSError:
-                            client_ok = False  # keep recording what the model produces
-                            rec.write("\n[client disconnected]\n")
-            conn.close()
+                            client_ok = False  # keep reading what the model produces
+                            if rec:
+                                rec.write("\n[client disconnected]\n")
+            finally:
+                for f in (rec, live):
+                    if f:
+                        f.close()
+                conn.close()
+            if record == "meta":
+                line = json.dumps(meta_record(body, added, n_filled, gen_chars, finish, not client_ok))
+                with open(os.path.join(folder, "requests.jsonl"), "a") as f:
+                    f.write(line + "\n")
 
     return Handler
 
@@ -269,18 +335,20 @@ def main():
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--dir", default="~/dsv4-proxy")
+    ap.add_argument("--record", choices=("meta", "full", "off"), default="meta",
+                    help="what to save per request: meta (counts, no text; default), full (text too), off")
     ap.add_argument("--rules", help="file whose text goes before the first user message (agent turns)")
     ap.add_argument("--fill-edit-path", action="store_true",
                     help="fill an edit call's missing path when the history makes it unambiguous")
     args = ap.parse_args()
     rules = open(os.path.expanduser(args.rules)).read().strip() if args.rules else None
-    folder = os.path.join(os.path.expanduser(args.dir), time.strftime("%Y-%m-%d"))
-    os.makedirs(folder, exist_ok=True)
-    print(f"127.0.0.1:{args.port} -> {args.upstream}, recording to {folder}"
+    where = {"off": "not recording", "meta": f"recording counts only (no text) under {args.dir}/<date>",
+             "full": f"recording full text under {args.dir}/<date>"}[args.record]
+    print(f"127.0.0.1:{args.port} -> {args.upstream}, {where}"
           + (f", adding rules from {args.rules}" if rules else "")
           + (", filling missing edit paths" if args.fill_edit_path else ""), file=sys.stderr, flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port),
-                        make_handler(args.upstream, folder, rules, args.fill_edit_path)).serve_forever()
+                        make_handler(args.upstream, args.dir, rules, args.fill_edit_path, args.record)).serve_forever()
 
 
 if __name__ == "__main__":

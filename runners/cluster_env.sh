@@ -11,6 +11,8 @@
 #   EVERYDAY_RULES=~/dsv4-proxy/working_rules.txt  # proxy rules restored after a test
 #   PROXY_LOG=~/dsv4-proxy/proxy.log  PROXY_PORT=8091
 #   PROXY_SCRIPT=~/dsv4-proxy/record_proxy.py      # default: the repo's copy
+#   PROXY_RECORD=meta   # everyday proxy: meta (counts, no text; default) | full | off.
+#                       # Test runs always record full text (their analysis needs it).
 
 RUNNERS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(dirname "$RUNNERS")
@@ -22,6 +24,7 @@ EVERYDAY_FLAGS=${EVERYDAY_FLAGS:---concurrent 2 --copy-spec}
 PROXY_PORT=${PROXY_PORT:-8091}
 PROXY_LOG=${PROXY_LOG:-$HOME/dsv4-proxy/proxy.log}
 PROXY_SCRIPT=${PROXY_SCRIPT:-$REPO_ROOT/record_proxy.py}
+PROXY_RECORD=${PROXY_RECORD:-meta}
 
 # restart_server "FLAGS": stop the server on both ranks, keep the old log, start it with
 # FLAGS, and wait until it serves. The 15 s pause avoids JACCL's "queue pair RTR errno 14"
@@ -34,7 +37,8 @@ restart_server() {
 
 # restart_proxy RULES_FILE: (re)start record_proxy.py on this machine with those rules.
 # If the proxy runs as the login service (install_proxy.sh), the everyday rules hand the port
-# back to the service, and any other rules (a test) stop the service and run a proxy of their own.
+# back to the service, and any other rules (a test) stop the service and run a proxy of their own,
+# recording full text. Without the service, the everyday rules get PROXY_RECORD like the service.
 PROXY_AGENT=com.m3cluster.proxy
 restart_proxy() {
   local plist=$HOME/Library/LaunchAgents/$PROXY_AGENT.plist pid
@@ -47,8 +51,9 @@ restart_proxy() {
   if [ -f "$plist" ] && [ "$1" = "$EVERYDAY_RULES" ]; then
     launchctl bootstrap "gui/$(id -u)" "$plist"
   else
+    local record=full; [ "$1" = "$EVERYDAY_RULES" ] && record=$PROXY_RECORD
     nohup python3 "$PROXY_SCRIPT" --port "$PROXY_PORT" --upstream "$SERVER_URL" --rules "$1" --fill-edit-path \
-      > "$PROXY_LOG" 2>&1 < /dev/null &
+      --record "$record" > "$PROXY_LOG" 2>&1 < /dev/null &
     disown 2>/dev/null  # it outlives this script; and no "Terminated" notice when it is replaced
   fi
   sleep 2; tail -1 "$PROXY_LOG"

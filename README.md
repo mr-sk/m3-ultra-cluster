@@ -899,12 +899,20 @@ HISA beyond (`--hisa-min-pooled`, 0 = HISA always); prefill is unchanged.
 
 ### record_proxy.py
 
-Sits between a client (OpenCode) and the server on 127.0.0.1 and saves each request
-and the streamed reply as it arrives, so a turn that loops or gets killed still
-leaves its text. Recordings contain your prompts and code: keep them local.
+Sits between a client (OpenCode) and the server on 127.0.0.1. What it keeps per
+request, under `~/dsv4-proxy/<date of the request>/`, is set by `--record`:
+
+- `meta` (default): one line per request in `requests.jsonl` with the time, message
+  count, a 12-character hash per message (enough to chain turns into sessions), whether
+  tools were offered, rules added, edit paths filled, reply length and finish reason. No
+  prompt, code or reply text.
+- `full`: also the request body and the streamed reply as it arrives, so a turn that
+  loops or gets killed still leaves its text. Test runs use this; the recordings contain
+  your prompts and code, so keep them local.
+- `off`: nothing.
 
 ```
-python3 record_proxy.py --upstream http://SERVER:8090 [--rules working_rules.txt]
+python3 record_proxy.py --upstream http://SERVER:8090 [--record meta|full|off] [--rules working_rules.txt]
 ```
 
 With `--rules`, the file's text goes at the top of the first user message of every
@@ -1003,8 +1011,12 @@ Nothing here is per-repo. On the client Mac:
   the service if it doesn't.
 - Project-specific instructions belong in the task you give OpenCode: OpenCode 2.2.6 ignores
   `AGENTS.md`.
-- The proxy records every request and reply under `~/dsv4-proxy/<date>/` (for
-  `runners/session_report.py` and replays); nothing leaves the Mac and the cluster.
+- The everyday proxy records counts only (`PROXY_RECORD=meta`, the default): no prompt, code
+  or reply text is kept, so private or sensitive projects leave nothing behind on disk beyond
+  OpenCode's own session history. `runners/session_report.py` works from those counts. Set
+  `PROXY_RECORD=full` in `~/.config/m3-cluster.env` and rerun `install_proxy.sh` to keep text
+  (for debugging), or `off`. Test runners always record full text. Nothing leaves the Mac and
+  the cluster either way.
 
 ### runners/session_report.py: what real use looked like
 
@@ -1022,16 +1034,20 @@ next from real sessions rather than Test B alone.
 as `~/m3_node_status.sh` and loads a LaunchAgent (`com.m3cluster.health`) that runs
 `health.sh` every 2 minutes. It checks that the server answers `/health`, that both nodes are
 reachable, and on each node the GPU wired limit, the Thunderbolt IP, both RDMA links and free
-memory, plus new tracebacks in the server log. On a change (problem found, problem changed,
-healthy again) it posts a macOS notification and writes `~/dsv4-logs/health.log` (plus an
-hourly "still OK" line).
+memory, plus new tracebacks in the server log. Every change of state goes in
+`~/dsv4-logs/health.log` (plus an hourly "still OK" line); a macOS notification follows once a
+problem has lasted 2 checks in a row, so a one-off blip stays quiet, and again when it clears.
 
-It restarts only a dead server, with `EVERYDAY_FLAGS`: after 3 failed checks in a row, only if
+It restarts only a dead server, with `EVERYDAY_FLAGS`: after 3 checks in a row that reached the
+head node over ssh and found the server down (when the head can't be reached, the client Mac's
+own network, e.g. Wi-Fi, may be what failed; on 2026-12-10 a Wi-Fi outage got a healthy server
+restarted that way, so those checks no longer count), only if
 the wired limit, Thunderbolt IPs and RDMA links are fine, at most once per 30 minutes, and never
 while a benchmark from `~/mtp-bench` runs. After a reboot those prerequisites need sudo (see
 "Before any cluster run"), so it reports what's missing instead. `health.sh pause` / `resume`
 turn alerts and restarts off and on (for example while you stop the server on purpose);
 `DRY_RUN=1` logs what it would notify and restart without doing either.
+`runners/health_test.sh` checks these rules offline with a fake ssh.
 `install_health.sh --remove` uninstalls it.
 
 ## Copying models between the nodes

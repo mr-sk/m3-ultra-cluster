@@ -4,7 +4,8 @@ recordings, for deciding what to improve next.
 usage: python3 runners/session_report.py [--days 7] [--proxy-dir ~/dsv4-proxy]
 Reads the server logs on the head node over ssh (~/dsv4-server.log and ~/dsv4-logs/server/*.log
 changed in the window; settings from ~/.config/m3-cluster.env as for the other runners) and the
-proxy's recordings (<proxy-dir>/<date>/*.request.json) in the window. Read-only.
+proxy's recordings in the window: <proxy-dir>/<date>/requests.jsonl (--record meta, the
+default: counts and message hashes) and *.request.json (--record full). Read-only.
 """
 import argparse, collections, datetime as dt, glob, json, os, re, shlex, statistics, subprocess
 
@@ -76,17 +77,26 @@ for day in sorted(glob.glob(os.path.join(args.proxy_dir, "20*-*-*"))):
             r = json.load(open(f))
         except (OSError, ValueError):
             continue
-        recs.append((f, r))
-sessions = []  # [n_requests, max_messages]
+        msgs = r.get("messages") or [] if isinstance(r, dict) else []
+        recs.append((f, [json.dumps(x, sort_keys=True) for x in msgs], bool(isinstance(r, dict) and r.get("tools"))))
+    try:  # --record meta: one line per request, messages as hashes
+        with open(os.path.join(day, "requests.jsonl")) as fh:
+            for i, line in enumerate(fh):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                recs.append((r.get("time", f"{day}#{i}"), r.get("msg_hashes") or [], bool(r.get("tools"))))
+    except OSError:
+        pass
 open_chains = []
-for f, r in recs:
-    msgs = r.get("messages") or []
+for f, msgs, has_tools in recs:
     for ch in open_chains:
         if len(msgs) >= len(ch["last"]) and msgs[:len(ch["last"])] == ch["last"]:
             ch["n"] += 1; ch["last"] = msgs; ch["max_msgs"] = len(msgs)
             break
     else:
-        open_chains.append({"n": 1, "last": msgs, "max_msgs": len(msgs), "tools": bool(r.get("tools"))})
+        open_chains.append({"n": 1, "last": msgs, "max_msgs": len(msgs), "tools": has_tools})
 sessions = [ch for ch in open_chains if ch["tools"]]
 
 

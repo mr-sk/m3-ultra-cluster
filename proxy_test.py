@@ -1,4 +1,4 @@
-"""Offline checks for record_proxy.py's --rules option.
+"""Offline checks for record_proxy.py: --rules, --fill-edit-path, dated folders and --record modes.
 usage: python3 proxy_test.py record_proxy.py
 """
 import importlib.util, json, sys
@@ -117,6 +117,77 @@ def test_failed_edits_do_not_count_as_known_text():
         {"role": "tool", "tool_call_id": "e1", "content": "{\"error\": {\"message\": \"Could not find oldString\"}}"}]
     line, filled = m.fill_edit_path(sse([("edit", {"oldString": OLD, "newString": "x"})]), hist, EDIT_TOOLS)
     assert filled == ["/repo/NoteStore.swift"], filled
+
+
+
+# --- recording: dated folder per request; --record full|meta|off ---------------------
+import os, tempfile, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def test_day_folder_follows_the_request_date():
+    base = tempfile.mkdtemp()
+    t1 = time.mktime((2026, 12, 6, 23, 59, 0, 0, 0, -1)); t2 = t1 + 120
+    f1, f2 = m.day_folder(base, t1), m.day_folder(base, t2)
+    assert f1.endswith("2026-12-06") and f2.endswith("2026-12-07") and os.path.isdir(f2), (f1, f2)
+
+MSGS = [{"role": "user", "content": "SECRET-PROMPT find the bug"},
+        {"role": "assistant", "content": "SECRET-REPLY looking"}]
+
+def test_meta_record_keeps_no_text():
+    rec = m.meta_record(req(MSGS), added=True, filled=1, gen_chars=42, finish="stop", disconnected=False)
+    dumped = json.dumps(rec)
+    assert "SECRET" not in dumped and "bug" not in dumped, dumped
+    assert rec["n_messages"] == 2 and len(rec["msg_hashes"]) == 2 and rec["tools"] is True, rec
+    assert rec["gen_chars"] == 42 and rec["finish"] == "stop" and rec["filled_paths"] == 1, rec
+
+def test_meta_hashes_let_sessions_be_chained():
+    a = m.meta_record(req(MSGS[:1]), False, 0, 0, None, False)
+    b = m.meta_record(req(MSGS), False, 0, 0, None, False)
+    assert b["msg_hashes"][:1] == a["msg_hashes"] and b["msg_hashes"][1] != a["msg_hashes"][0]
+
+
+class _Upstream(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = (b'data: {"choices": [{"delta": {"content": "SECRET-ANSWER"}}]}\n\n'
+                b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+def _serve(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+def _run_proxy(record):
+    up = _serve(_Upstream); base = tempfile.mkdtemp()
+    px = _serve(m.make_handler(f"http://127.0.0.1:{up.server_port}", base, record=record))
+    r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{px.server_port}/v1/chat/completions",
+                               data=req(MSGS), headers={"Content-Type": "application/json"}), timeout=10)
+    reply = r.read(); px.shutdown(); up.shutdown()
+    files = {os.path.relpath(os.path.join(d, f), base): open(os.path.join(d, f), "rb").read()
+             for d, _, fs in os.walk(base) for f in fs}
+    return reply, files
+
+def test_record_meta_writes_one_line_and_no_text():
+    reply, files = _run_proxy("meta")
+    assert b"SECRET-ANSWER" in reply
+    assert list(files) == [os.path.join(time.strftime("%Y-%m-%d"), "requests.jsonl")], list(files)
+    data = b"".join(files.values())
+    assert b"SECRET" not in data, data
+    rec = json.loads(data.splitlines()[0])
+    assert rec["finish"] == "stop" and rec["gen_chars"] == len("SECRET-ANSWER") and rec["n_messages"] == 2, rec
+
+def test_record_off_writes_nothing():
+    reply, files = _run_proxy("off")
+    assert b"SECRET-ANSWER" in reply and files == {}, list(files)
+
+def test_record_full_keeps_request_and_reply():
+    reply, files = _run_proxy("full")
+    names = " ".join(files)
+    assert ".request.json" in names and ".stream.txt" in names and "live.txt" in names, names
 
 
 bad = 0

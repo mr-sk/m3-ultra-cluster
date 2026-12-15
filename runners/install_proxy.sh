@@ -1,9 +1,10 @@
 #!/bin/bash
 # Run the recording proxy as a login service on this Mac (LaunchAgent com.m3cluster.proxy):
-# started at login, restarted if it exits, with the everyday rules and edit-path filling.
+# started at login, restarted if it exits, with the everyday rules and edit-path filling, recording
+# $PROXY_RECORD (default meta: counts and hashes, no prompt or reply text).
 # OpenCode's provider points at it (http://127.0.0.1:$PROXY_PORT/v1), in any project folder.
 # No sudo. Uninstall: install_proxy.sh --remove
-# Settings: see cluster_env.sh (SERVER_URL, EVERYDAY_RULES, PROXY_SCRIPT, PROXY_PORT, PROXY_LOG).
+# Settings: see cluster_env.sh (SERVER_URL, EVERYDAY_RULES, PROXY_SCRIPT, PROXY_PORT, PROXY_LOG, PROXY_RECORD).
 . "$(dirname "$0")/cluster_env.sh"
 LABEL=com.m3cluster.proxy
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
@@ -26,6 +27,7 @@ cat > "$PLIST" <<EOF
     <string>--upstream</string><string>$SERVER_URL</string>
     <string>--rules</string><string>$EVERYDAY_RULES</string>
     <string>--fill-edit-path</string>
+    <string>--record</string><string>$PROXY_RECORD</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
