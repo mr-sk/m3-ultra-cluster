@@ -7,3 +7,6 @@ Keep text before a tool call under 50 words.
 Before finishing: re-read the task. For each numbered step, quote every clause in the task's
 exact words (do not paraphrase), and next to each, the line of your code that does it. If a
 clause has no matching line, fix it, then run the tests again.
+If a test still fails after 2 fix attempts on it, stop editing: report the exact failing
+assertion and error, each fix you tried and why it failed, and two different hypotheses for
+the cause, then wait for direction. Never weaken or delete a test to make it pass.
