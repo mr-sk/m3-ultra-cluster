@@ -704,7 +704,7 @@ def check_required(tool_calls, tools, raw=""):
         if not missing:
             continue
         log(f"tool call {c['function']['name']}: missing required {missing} (left for the client "
-            f"to reject); raw tail {raw[-300:]!r}")
+            f"to reject); output {len(raw)} chars")
     return tool_calls
 
 
@@ -856,7 +856,7 @@ def parse_dsml(text, tools=None, truncated=False):
             log(f"tool call {c['name']}: args {keys}"
                 + (f" (rescued non-JSON string=false values: {_dsml_fixups})" if _dsml_fixups else ""))
     except Exception as e:
-        log(f"DSML tool-call parse failed ({e}); returning raw text")
+        log(f"DSML tool-call parse failed ({type(e).__name__}); returning raw text")  # e can quote the output
         return text, []
     if not calls:
         return text, []
@@ -992,7 +992,7 @@ def finish_job(body, prompt, tools, tool_format, think=False):
     }
 
 
-TRACE_DIR = os.path.expanduser("~/dsv4-traces")  # --trace-dir; "" disables (--no-trace)
+TRACE_DIR = ""  # off unless --trace (full request/reply text; for debugging only)
 
 
 def write_trace(rid, body, job, raw, reasoning, answer, tool_calls, finish, usage, timing):
@@ -1820,7 +1820,7 @@ def make_handler(world, model, processor, config, model_id):
                 if job.get("_looped") or last.generation_tokens >= 2000:
                     raw = job.get("_text", "")
                     log(f"{rid}: {'LOOP stopped' if job.get('_looped') else 'long output'} after "
-                        f"{last.generation_tokens} tokens; head {raw[:200]!r} ... tail {raw[-200:]!r}")
+                        f"{last.generation_tokens} tokens ({len(raw)} chars)")  # no text: logs stay content-free
             usage = {
                 "prompt_tokens": last.prompt_tokens if last else 0,
                 "completion_tokens": last.generation_tokens if last else 0,
@@ -2053,8 +2053,11 @@ def main():
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--prefill-step", type=int, default=PREFILL_STEP)
     ap.add_argument("--no-prompt-cache", action="store_true")
-    ap.add_argument("--trace-dir", default=TRACE_DIR, help="where rank 0 saves request/response traces")
-    ap.add_argument("--no-trace", action="store_true", help="don't save traces")
+    ap.add_argument("--trace", action="store_true",
+                    help="save each request and reply in full under --trace-dir (off by default: they hold "
+                         "your prompts and code)")
+    ap.add_argument("--trace-dir", default="~/dsv4-traces", help="where rank 0 saves traces with --trace")
+    ap.add_argument("--no-trace", action="store_true", help="(default; kept for old command lines)")
     ap.add_argument("--no-resample-on-repeat", action="store_true",
                     help="stay greedy even when a tool keeps failing the same way")
     ap.add_argument("--no-pin-weights", action="store_true",
@@ -2088,7 +2091,7 @@ def main():
     args = ap.parse_args()
     PREFILL_STEP = args.prefill_step
     PROMPT_CACHE = not args.no_prompt_cache
-    TRACE_DIR = "" if args.no_trace else os.path.expanduser(args.trace_dir)
+    TRACE_DIR = os.path.expanduser(args.trace_dir) if args.trace and not args.no_trace else ""
     DEFAULT_REASONING_EFFORT = args.default_reasoning_effort
     STATS_IN_REASONING = not args.no_stats_in_reasoning
     RESAMPLE_ON_REPEAT = not args.no_resample_on_repeat

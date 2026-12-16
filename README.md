@@ -1017,6 +1017,9 @@ Nothing here is per-repo. On the client Mac:
   `PROXY_RECORD=full` in `~/.config/m3-cluster.env` and rerun `install_proxy.sh` to keep text
   (for debugging), or `off`. Test runners always record full text. Nothing leaves the Mac and
   the cluster either way.
+- The server keeps no text either: its log lines carry lengths, token counts and tool names only
+  (`log_privacy_test.py` checks this), and full request/reply traces (`~/dsv4-traces`) are
+  written only with `--trace`, for debugging.
 
 ### runners/session_report.py: what real use looked like
 
