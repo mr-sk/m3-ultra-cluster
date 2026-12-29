@@ -4,10 +4,11 @@ recordings, for deciding what to improve next.
 usage: python3 runners/session_report.py [--days 7] [--proxy-dir ~/dsv4-proxy]
 Reads the server logs on the head node over ssh (~/dsv4-server.log and ~/dsv4-logs/server/*.log
 changed in the window; settings from ~/.config/m3-cluster.env as for the other runners) and the
-proxy's recordings in the window: <proxy-dir>/<date>/requests.jsonl (--record meta, the
+proxy's recordings in the window, and openclaw's cron run history (fields only, no output text): <proxy-dir>/<date>/requests.jsonl (--record meta, the
 default: counts and message hashes) and *.request.json (--record full). Read-only.
 """
 import argparse, collections, datetime as dt, glob, json, os, re, shlex, statistics, subprocess
+from cron_report import cron_summary, fetch_records
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--days", type=int, default=7)
@@ -160,4 +161,8 @@ if sessions:
     print(f"- {len(sessions)} agent sessions; turns per session: median {q(ns, .5)}, p90 {q(ns, .9)}, max {max(ns)}")
 else:
     print("- no agent sessions recorded in this window")
+print("\n## Cron jobs (openclaw on the head node)")
+records, jobnames = fetch_records(C["HEAD"], int(since.timestamp() * 1000))
+for line in (cron_summary(records, jobnames) if records is not None else ["(could not read the cron run history)"]):
+    print(f"- {line}")
 print(f"\n(notes: {len(recs)} recorded requests read; logs include test batches and benchmarks run in the window)")
