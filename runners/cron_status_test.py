@@ -27,8 +27,15 @@ def test_skipping_job_reported():
     assert rc == 0 and out == "cron_bad=mining-report:skipped×3 cron_total=1", out
 
 
-def test_single_skip_is_quiet():
+def test_single_skip_reported():
+    # most jobs fire once a day and skipped runs aren't queued: one skip is a lost report
+    # (the watch's 2-check rule still filters blips: the state stays put until the next fire)
     rc, out = run([job("a", "mining-report")], {"a": {"lastStatus": "skipped", "consecutiveSkipped": 1}})
+    assert out == "cron_bad=mining-report:skipped×1 cron_total=1", out
+
+
+def test_healthy_job_is_quiet():
+    rc, out = run([job("a", "mining-report")], {"a": {"lastStatus": "ok", "consecutiveSkipped": 0}})
     assert out == "cron_bad= cron_total=1", out
 
 

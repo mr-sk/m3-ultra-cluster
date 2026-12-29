@@ -4,7 +4,7 @@
 # Checks: the server answers /health; the proxy on this Mac listens (restarted via its
 # LaunchAgent if installed); both nodes are reachable; on each node the GPU wired limit,
 # the Thunderbolt IP, both RDMA links and free memory; new tracebacks in the server log;
-# openclaw's cron jobs on purple (cron_status.py: any enabled job skipping 2+ times in a row,
+# openclaw's cron jobs on purple (cron_status.py: any enabled job that skipped its last run,
 # erroring or failing delivery); new tool calls the server returned as text (DSML parse failures)
 # and new loop stops in the server log (those two are notified at once: they are events).
 # Alerts: every change of state is logged in ~/dsv4-logs/health.log; a macOS notification

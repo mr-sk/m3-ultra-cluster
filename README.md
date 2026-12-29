@@ -1052,7 +1052,7 @@ while a benchmark from `~/mtp-bench` runs. After a reboot those prerequisites ne
 turn alerts and restarts off and on (for example while you stop the server on purpose);
 `DRY_RUN=1` logs what it would notify and restart without doing either.
 It also watches openclaw on the head node: `install_health.sh` copies `runners/cron_status.py`
-there as `~/m3_cron_status.py`, and any enabled cron job that has skipped 2+ times in a row,
+there as `~/m3_cron_status.py`, and any enabled cron job whose last run skipped,
 errored, or failed to deliver becomes a problem (named, without counts, so one more skip doesn't
 re-notify). A skip is what a job does when its model server is down, and it looks exactly like a
 quiet night: that is how seven jobs skipped unnoticed for 52 days after the macOS 27.2 upgrade
@@ -1081,7 +1081,8 @@ a 96 GB Studio). Nothing else in openclaw changed: the other agents stay on Anth
   `electricity-usage-daily`'s script posts to Discord by itself, so a run of that job always posts.
 - `python3 runners/session_report.py --days N` has a "Cron jobs" section: per job, runs by
   status, median and max time, how many were delivered, and which provider ran them.
-- Rollback: the first apply left `*.pre-dscluster-<STAMP>` copies of `~/.openclaw/openclaw.json`,
+- Rollback: before the first apply, `*.pre-dscluster-<STAMP>` copies were made by hand (the
+  patcher itself makes no backups; copy the files before any later apply) of `~/.openclaw/openclaw.json`,
   `agents/qwen-local/agent/auth-profiles.json` and `cron/jobs.json` (the stamp is in
   `~/.openclaw/dscluster-stamp`). Copy them back and run
   `launchctl kickstart -k gui/$(id -u)/ai.openclaw.gateway`. The jobs then skip again, unless

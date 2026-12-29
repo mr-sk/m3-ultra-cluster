@@ -2,7 +2,7 @@
 
   cron_bad=<name:skipped×N,name:error×N,name:delivery or empty> cron_total=<enabled jobs>
 
-An enabled job is bad when it skipped 2+ times in a row (e.g. its model server is down: a skip
+An enabled job is bad when it skipped its last run (e.g. its model server is down: a skip
 looks just like a quiet night otherwise), errored at its last run, or failed to deliver while it
 announces. Reads only names, ids, enabled, delivery mode and the state counters: never prompts,
 outputs or error text. Never fails: an unreadable file prints cron_bad=state-unreadable.
@@ -19,7 +19,7 @@ def bad_jobs(jobs, states):
         total += 1
         s = (states.get(j.get("id")) or {}).get("state") or {}
         name = j.get("name") or j.get("id")
-        if (s.get("consecutiveSkipped") or 0) >= 2:
+        if (s.get("consecutiveSkipped") or 0) >= 1:
             bad.append("%s:skipped×%d" % (name, s["consecutiveSkipped"]))
         if (s.get("consecutiveErrors") or 0) >= 1:
             bad.append("%s:error×%d" % (name, s["consecutiveErrors"]))
