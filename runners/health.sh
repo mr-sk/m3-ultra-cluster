@@ -3,7 +3,10 @@
 #
 # Checks: the server answers /health; the proxy on this Mac listens (restarted via its
 # LaunchAgent if installed); both nodes are reachable; on each node the GPU wired limit,
-# the Thunderbolt IP, both RDMA links and free memory; new tracebacks in the server log.
+# the Thunderbolt IP, both RDMA links and free memory; new tracebacks in the server log;
+# openclaw's cron jobs on purple (cron_status.py: any enabled job skipping 2+ times in a row,
+# erroring or failing delivery); new tool calls the server returned as text (DSML parse failures)
+# and new loop stops in the server log (those two are notified at once: they are events).
 # Alerts: every change of state is logged in ~/dsv4-logs/health.log; a macOS notification
 # follows once a problem has lasted 2 checks in a row (a one-off blip stays quiet), and again
 # when it clears.
@@ -36,13 +39,18 @@ notify() {  # macOS notification; DRY_RUN only logs it
 
 http=$(curl -s -m 10 -o /dev/null -w "%{http_code}" "$SERVER_URL/health")
 SSH="${HEALTH_SSH:-ssh} -o ConnectTimeout=8 -o BatchMode=yes"
-nodes=$($SSH "$HEAD" "~/m3_node_status.sh; $SSH $PEER '~/m3_node_status.sh' || echo 'host=peer unreachable=1'; echo tracebacks=\$(grep -c Traceback ~/dsv4-server.log 2>/dev/null)" 2>/dev/null) \
+nodes=$($SSH "$HEAD" "~/m3_node_status.sh; $SSH $PEER '~/m3_node_status.sh' || echo 'host=peer unreachable=1'; echo tracebacks=\$(grep -c Traceback ~/dsv4-server.log 2>/dev/null); echo dsml_fail=\$(grep -c 'DSML tool-call parse failed' ~/dsv4-server.log 2>/dev/null); echo loops=\$(grep -c 'LOOP stopped' ~/dsv4-server.log 2>/dev/null); /usr/bin/python3 ~/m3_cron_status.py 2>/dev/null || echo cron_bad=status-script-missing" 2>/dev/null) \
   || nodes="host=head unreachable=1"
 
 problems=(); prereq_ok=1; server_down=0; bench=0; head_reached=1
 while read -r line; do
   [ -z "$line" ] && continue
-  case $line in tracebacks=*) tb=${line#tracebacks=}; continue;; esac
+  case $line in
+    tracebacks=*) tb=${line#tracebacks=}; continue;;
+    dsml_fail=*) dsml=${line#dsml_fail=}; continue;;
+    loops=*) loops=${line#loops=}; continue;;
+    cron_bad=*) cron_bad=${line%% cron_total=*}; cron_bad=${cron_bad#cron_bad=}; continue;;
+  esac
   unset host wired rdma rdma_want tbip server free unreachable
   eval "$line"  # trusted: our own node_status.sh output
   if [ -n "$unreachable" ]; then
@@ -68,6 +76,18 @@ fi
 prev_tb=$(get tracebacks "${tb:-0}")
 if [ -n "$tb" ] && [ "$tb" -gt "$prev_tb" ] 2>/dev/null; then problems+=("new traceback in the server log on $HEAD"); fi
 [ -n "$tb" ] && put tracebacks "$tb"
+# cron jobs: named without their counts, so a job skipping once more doesn't re-notify
+[ -n "$cron_bad" ] && problems+=("openclaw cron jobs not running: $(echo "$cron_bad" | sed 's/×[0-9]*//g')")
+# events, notified at once (a problem lasting one check would never reach the 2-check rule)
+event() {  # event KEY COUNT TITLE MESSAGE: notify when COUNT went up since the last check
+  local prev; prev=$(get "$1" "$2")
+  if [ "$2" -gt "$prev" ] 2>/dev/null; then
+    echo "$stamp $3: $(( $2 - prev )) new ($4)" >> "$LOG"; notify "$3" "$(( $2 - prev )) new: $4"
+  fi
+  [ -n "$2" ] && put "$1" "$2"
+}
+[ -n "$dsml" ] && event dsml_fail "$dsml" "tool call returned as text" "DSML parse failed in the server log on $HEAD; the tool did not run"
+[ -n "$loops" ] && event loops "$loops" "loop stopped" "the server cut off a repeating reply on $HEAD"
 
 if [ "$bench" = 1 ]; then  # a benchmark has the cluster: don't alert or restart
   [ "$(get mode ok)" != bench ] && echo "$stamp benchmark running: watch paused" >> "$LOG"
