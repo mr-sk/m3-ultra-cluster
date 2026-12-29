@@ -366,6 +366,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.mlx-server.pli
 | `indexer_fused.py`, `indexer_fused_test.py` | `~/vlm-env` | Experiment: fused Metal kernel for the indexer's scoring (no gain on its own; see "Kernel fusion") |
 | `precache_check.py` | `~/vlm-env` | Offline: would caching each reply have matched the next recorded request |
 | `runners/` | (any) | Restart the server, live checks, batches of OpenCode runs, the health watch (see below) |
+| `integrations/openclaw/` | head node | lil-sis cron jobs on the cluster: config patcher and dry run (see below) |
 
 The two venvs are separate on purpose. `~/cluster-env` has mlx-lm 0.32.2;
 `~/vlm-env` has mlx-vlm 0.7.12. Both pin mlx 0.32.4, which must match on both
@@ -1050,8 +1051,42 @@ while a benchmark from `~/mtp-bench` runs. After a reboot those prerequisites ne
 "Before any cluster run"), so it reports what's missing instead. `health.sh pause` / `resume`
 turn alerts and restarts off and on (for example while you stop the server on purpose);
 `DRY_RUN=1` logs what it would notify and restart without doing either.
-`runners/health_test.sh` checks these rules offline with a fake ssh.
-`install_health.sh --remove` uninstalls it.
+It also watches openclaw on the head node: `install_health.sh` copies `runners/cron_status.py`
+there as `~/m3_cron_status.py`, and any enabled cron job that has skipped 2+ times in a row,
+errored, or failed to deliver becomes a problem (named, without counts, so one more skip doesn't
+re-notify). A skip is what a job does when its model server is down, and it looks exactly like a
+quiet night: that is how seven jobs skipped unnoticed for 52 days after the macOS 27.2 upgrade
+dropped `:8080` from launchd. New `DSML tool-call parse failed` lines (a tool call came back as
+text, so the tool never ran) and new `LOOP stopped` lines in the server log are notified at once.
+`runners/health_test.sh` checks these rules offline with a fake ssh;
+`runners/cron_status_test.py` checks the cron rules. `install_health.sh --remove` uninstalls it.
+
+### lil-sis cron jobs on the cluster (integrations/openclaw)
+
+Since 2026-12-29 openclaw's `qwen-local` agent (lil-sis) and its seven cron jobs run on the
+cluster instead of the Qwen server on `:8080`, which can't run alongside it (not enough memory on
+a 96 GB Studio). Nothing else in openclaw changed: the other agents stay on Anthropic.
+
+- `integrations/openclaw/dscluster_config.py --check | --apply` (run on the head node with the
+  system python) adds the `dscluster` provider (`http://localhost:8090/v1`, model id
+  `deepseek-v4-flash`; the server ignores the model name; `contextWindow` 65536 so copy-spec
+  stays on), points `qwen-local` at it with `params.temperature` 1.0, and adds the
+  `dscluster:noauth` auth profile. `--check` lists key paths only, never values. It refuses to
+  point the agent at a model ref that no provider defines: openclaw would quietly run the job on
+  its default model instead (Claude Opus). Writes are atomic and keep file modes. No fallbacks:
+  when the cluster is down the jobs skip, and the health watch says so.
+- `integrations/openclaw/cron_dry_run.sh JOB_NAME` (on the head node) runs one qwen-local job
+  now with Discord delivery off, prints status, provider, time, tokens and the reply, and always
+  switches delivery back, checking it matches what it was (exit 3 if not). Note that
+  `electricity-usage-daily`'s script posts to Discord by itself, so a run of that job always posts.
+- `python3 runners/session_report.py --days N` has a "Cron jobs" section: per job, runs by
+  status, median and max time, how many were delivered, and which provider ran them.
+- Rollback: the first apply left `*.pre-dscluster-<STAMP>` copies of `~/.openclaw/openclaw.json`,
+  `agents/qwen-local/agent/auth-profiles.json` and `cron/jobs.json` (the stamp is in
+  `~/.openclaw/dscluster-stamp`). Copy them back and run
+  `launchctl kickstart -k gui/$(id -u)/ai.openclaw.gateway`. The jobs then skip again, unless
+  `:8080` is brought back, which needs the cluster stopped first:
+  `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.mlx-server.plist`.
 
 ## Copying models between the nodes
 
